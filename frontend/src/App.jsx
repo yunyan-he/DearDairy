@@ -126,7 +126,12 @@ async function loadEntries() {
   if (localStorage.getItem("diary_local_mode") === "1") {
     return JSON.parse(localStorage.getItem("deardairy_local_entries") || "[]");
   }
-  try { const r = await authedFetch("/api/entries"); if (r.ok) return r.json(); } catch { }
+  try {
+    const r = await authedFetch("/api/entries");
+    if (r.ok) return r.json();
+  } catch {
+    // Treat an unavailable backend as an empty remote diary.
+  }
   return [];
 }
 async function delEntry(id) {
@@ -395,7 +400,7 @@ export default function App() {
 
   // Summary
   const [sumType, setSumType] = useState("week");
-  const [sumText, setSumText] = useState("");
+  const [, setSumText] = useState("");
   const [sumLoading, setSumLoading] = useState(false);
 
   // ── Auth Handling ──
@@ -421,7 +426,7 @@ export default function App() {
       let data;
       try {
         data = await r.json();
-      } catch (err) {
+      } catch {
         throw new Error(`服务器错误 (${r.status}): 请稍后重试或检查后端日志`);
       }
 
@@ -495,11 +500,26 @@ export default function App() {
     }
     if (!authToken) return;
 
-    const fetchProfileState = async () => { try { const r = await authedFetch("/api/profile"); if (r.ok) return r.json(); } catch { } return null; };
-    const loadSummaries = async () => { try { const r = await authedFetch("/api/summaries"); if (r.ok) return r.json(); } catch { } return []; };
-    const loadMe = async () => { try { const r = await authedFetch("/api/me"); if (r.ok) return r.json(); } catch { } return null; };
-    const loadObservations = async () => { try { const r = await authedFetch("/api/observations"); if (r.ok) return r.json(); } catch { } return []; };
-    const loadProfileHistory = async () => { try { const r = await authedFetch("/api/profile/history"); if (r.ok) return r.json(); } catch { } return []; };
+    const fetchProfileState = async () => {
+      try { const r = await authedFetch("/api/profile"); if (r.ok) return r.json(); } catch { /* Use an empty profile if this optional request fails. */ }
+      return null;
+    };
+    const loadSummaries = async () => {
+      try { const r = await authedFetch("/api/summaries"); if (r.ok) return r.json(); } catch { /* Summaries are loaded on a best-effort basis. */ }
+      return [];
+    };
+    const loadMe = async () => {
+      try { const r = await authedFetch("/api/me"); if (r.ok) return r.json(); } catch { /* Continue without optional account metadata. */ }
+      return null;
+    };
+    const loadObservations = async () => {
+      try { const r = await authedFetch("/api/observations"); if (r.ok) return r.json(); } catch { /* Continue without optional observations. */ }
+      return [];
+    };
+    const loadProfileHistory = async () => {
+      try { const r = await authedFetch("/api/profile/history"); if (r.ok) return r.json(); } catch { /* Continue without optional profile history. */ }
+      return [];
+    };
 
     Promise.all([
       loadEntries(),
@@ -590,7 +610,7 @@ export default function App() {
     rec.onerror = e => { setVoiceErr(`语音错误: ${e.error}`); setRecording(false); };
     rec.onend = () => setRecording(false);
     rec.start();
-  }, [content, aiAnswer]);
+  }, [content, aiAnswer, t.voiceLang, t.write.voiceError]);
   const stopRec = useCallback(() => { recRef.current?.stop(); setRecording(false); }, []);
 
   // ── Save entry → generate AI question ──
@@ -653,7 +673,7 @@ Rules:
       entry.question = q;
       await saveEntry(entry);
       setEntries(prev => prev.map(e => e.id === entry.id ? { ...e, question: q } : e));
-    } catch (err) {
+    } catch {
       setAiQuestion(lang === "en"
         ? "(Default) Looking back at today — what's one small thing you want to remember tomorrow?"
         : "（由于网络或额度原因，AI 暂时无法回答）回望今天，有什么是你最想记下的瞬间？"
@@ -915,7 +935,9 @@ ${analysisMode.includes("元分析") ? `
             if (r2.ok) newObs.push(await r2.json());
           }
           if (newObs.length) setObservations(prev => [...newObs, ...prev]);
-        } catch { }
+        } catch {
+          // Observation extraction should not prevent saving the summary.
+        }
 
       }
 
@@ -945,7 +967,9 @@ ${obsList || "（暂无观察记录）"}
           try {
             const jsonMatch = aiDecision.match(/\{[\s\S]*\}/);
             if (jsonMatch) decision = JSON.parse(jsonMatch[0]);
-          } catch { }
+          } catch {
+            // Keep the safe empty decision when the model returns invalid JSON.
+          }
 
           // Apply seen_again: increment times_seen + update last_seen_at
           for (const id of (decision.seen_again || [])) {
@@ -987,7 +1011,9 @@ ${promotedContents.length ? promotedContents.map(c => `- ${c}`).join("\n") : "�
             await authedFetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(savedProfile) });
             setProfileHistory(prev => [{ ...savedProfile, id: Date.now(), created_at: now.toISOString() }, ...prev]);
           }
-        } catch { }
+        } catch {
+          // Monthly profile maintenance is optional and can be retried later.
+        }
       }
 
       // Yearly: full profile reconstruction (no observation changes, just big profile update)
@@ -1005,7 +1031,9 @@ ${profile}
             await authedFetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(savedProfile) });
             setProfileHistory(prev => [{ ...savedProfile, id: Date.now(), created_at: now.toISOString() }, ...prev]);
           }
-        } catch { }
+        } catch {
+          // Yearly profile maintenance is optional and can be retried later.
+        }
       }
     } catch (err) {
       setSumText(`生成出错：${err.message || "请重试"}。`);
@@ -1016,7 +1044,6 @@ ${profile}
   // ── Helpers ──
   const fmtDate = iso => new Date(iso).toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
   const fmtTime = iso => new Date(iso).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-  const todayStr = new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" });
   const wroteToday = entries.some(e => new Date(e.date).toDateString() === new Date().toDateString());
 
   // Compute backdate options: past 3 days that have NO entry yet
